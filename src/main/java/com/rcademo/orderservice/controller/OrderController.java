@@ -35,6 +35,11 @@ public class OrderController {
         return ResponseEntity.ok(orderService.getCustomerOrders(customerId));
     }
 
+    @PostMapping("/{id}/ship")
+    public ResponseEntity<Order> shipOrder(@PathVariable Long id) {
+        return ResponseEntity.ok(orderService.shipOrder(id));
+    }
+
     @PostMapping("/{id}/cancel")
     public ResponseEntity<Order> cancelOrder(@PathVariable Long id) {
         return ResponseEntity.ok(orderService.cancelOrder(id));

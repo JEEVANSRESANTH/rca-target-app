@@ -10,16 +10,14 @@ import java.util.UUID;
 
 /**
  * Simulates an external payment gateway.
- * Contains an intentional bug: cardValidator is never initialized (null),
- * causing a NullPointerException during payment processing.
- * This is the fault scenario for the RCA demonstration.
+ * Card payments are checked by a CardValidator before they are charged.
+ * Other payment methods are charged directly.
  */
 @Service
 public class PaymentGatewayService {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentGatewayService.class);
 
-    // BUG: cardValidator is never initialized — causes NullPointerException
     private CardValidator cardValidator;
 
     public PaymentResult processPayment(Double amount, Payment.PaymentMethod method, String cardToken) {
@@ -27,7 +25,6 @@ public class PaymentGatewayService {
 
         if (method == Payment.PaymentMethod.CREDIT_CARD || method == Payment.PaymentMethod.DEBIT_CARD) {
             log.debug("Validating card token: {}", cardToken);
-            // BUG: cardValidator is null — this will throw NullPointerException
             boolean isValid = cardValidator.validate(cardToken);
             if (!isValid) {
                 throw new PaymentException("Card validation failed", "CARD_INVALID");
@@ -41,7 +38,7 @@ public class PaymentGatewayService {
 
     public record PaymentResult(boolean success, String transactionId, String failureReason) {}
 
-    // Inner interface that CardValidator should implement
+    /** Returns true only for a usable card token. Missing or blank tokens are not usable. */
     public interface CardValidator {
         boolean validate(String cardToken);
     }

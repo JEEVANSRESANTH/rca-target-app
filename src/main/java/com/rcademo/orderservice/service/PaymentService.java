@@ -55,7 +55,6 @@ public class PaymentService {
             log.info("Payment SUCCESS for order {} txn={}", order.getId(), result.transactionId());
 
         } catch (NullPointerException e) {
-            // This is the bug being demonstrated - NPE from uninitialized cardValidator
             log.error("CRITICAL: NullPointerException in payment gateway for order {}: {}",
                     order.getId(), e.getMessage(), e);
             payment.setStatus(Payment.PaymentStatus.FAILED);

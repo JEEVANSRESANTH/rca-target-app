@@ -5,6 +5,7 @@ import com.rcademo.orderservice.exception.PaymentException;
 import com.rcademo.orderservice.model.*;
 import com.rcademo.orderservice.repository.*;
 import com.rcademo.orderservice.service.OrderService;
+import com.rcademo.orderservice.service.PaymentService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import static org.assertj.core.api.Assertions.*;
 class BusinessInvariantTest {
 
     @Autowired private OrderService orderService;
+    @Autowired private PaymentService paymentService;
     @Autowired private CustomerRepository customerRepository;
     @Autowired private ProductRepository productRepository;
     @Autowired private OrderRepository orderRepository;
@@ -51,24 +53,13 @@ class BusinessInvariantTest {
     @Test
     @DisplayName("INVARIANT: Order must NOT be CONFIRMED when payment fails")
     void orderMustNotBeConfirmedWithFailedPayment() {
-        CreateOrderRequest request = new CreateOrderRequest(
-                customer.getId(),
-                List.of(new CreateOrderRequest.OrderItemRequest(product.getId(), 1)),
-                Payment.PaymentMethod.CREDIT_CARD,
-                "invalid-token"
-        );
-
-        // Payment will throw because cardValidator is null (the bug)
-        assertThatThrownBy(() -> orderService.createOrder(request))
+        // A blank card token can never be charged, whatever the validator does
+        assertThatThrownBy(() -> orderService.createOrder(cardOrder(1, " ")))
                 .isInstanceOf(PaymentException.class);
 
-        // Verify order is NOT confirmed — it must be PAYMENT_FAILED
-        List<Order> failedOrders = orderRepository.findByStatus(Order.OrderStatus.PAYMENT_FAILED);
-        assertThat(failedOrders).isNotEmpty();
-
-        Order failedOrder = failedOrders.get(0);
-        assertThat(failedOrder.getStatus()).isEqualTo(Order.OrderStatus.PAYMENT_FAILED);
-        assertThat(failedOrder.getStatus()).isNotEqualTo(Order.OrderStatus.CONFIRMED);
+        List<Order> orders = orderRepository.findByCustomerId(customer.getId());
+        assertThat(orders).isNotEmpty();
+        assertThat(orders).allMatch(o -> o.getStatus() == Order.OrderStatus.PAYMENT_FAILED);
     }
 
     @Test
@@ -94,43 +85,28 @@ class BusinessInvariantTest {
     @Test
     @DisplayName("INVARIANT: Payment must not be processed twice for same order")
     void paymentMustNotBeProcessedTwice() {
-        // Create a payment directly linked to an order
-        Order order = new Order();
-        order.setCustomer(customer);
-        order.setTotalAmount(100.0);
-        order.setStatus(Order.OrderStatus.CONFIRMED);
-        order = orderRepository.save(order);
+        Order order = savedOrder(Order.OrderStatus.PAYMENT_PROCESSING);
+        Payment first = paymentService.initiatePayment(order, Payment.PaymentMethod.NET_BANKING, null);
+        assertThat(first.getStatus()).isEqualTo(Payment.PaymentStatus.SUCCESS);
 
-        Payment existingPayment = new Payment();
-        existingPayment.setOrder(order);
-        existingPayment.setAmount(100.0);
-        existingPayment.setMethod(Payment.PaymentMethod.NET_BANKING);
-        existingPayment.setStatus(Payment.PaymentStatus.SUCCESS);
-        existingPayment.setTransactionId("TXN-EXISTING");
-        paymentRepository.save(existingPayment);
+        assertThatThrownBy(() -> paymentService.initiatePayment(order, Payment.PaymentMethod.NET_BANKING, null))
+                .isInstanceOfSatisfying(PaymentException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo("DUPLICATE_PAYMENT"));
 
-        // Verify duplicate payment is prevented
-        assertThat(paymentRepository.findByOrderId(order.getId())).isPresent();
-        assertThat(paymentRepository.findByOrderId(order.getId()).get().getStatus())
-                .isEqualTo(Payment.PaymentStatus.SUCCESS);
+        // The original payment is still the only one
+        assertThat(paymentRepository.findByOrderId(order.getId()))
+                .get().extracting(Payment::getTransactionId).isEqualTo(first.getTransactionId());
     }
 
     @Test
     @DisplayName("INVARIANT: Cancelled order cannot be shipped")
     void cancelledOrderCannotBeShipped() {
-        Order order = new Order();
-        order.setCustomer(customer);
-        order.setTotalAmount(50.0);
-        order.setStatus(Order.OrderStatus.CANCELLED);
-        order = orderRepository.save(order);
+        Order order = savedOrder(Order.OrderStatus.CONFIRMED);
+        orderService.cancelOrder(order.getId());
 
-        Order finalOrder = order;
-        assertThatThrownBy(() -> {
-            if (finalOrder.getStatus() == Order.OrderStatus.CANCELLED) {
-                throw new IllegalStateException("Cannot ship a cancelled order");
-            }
-        }).isInstanceOf(IllegalStateException.class)
-          .hasMessageContaining("Cannot ship a cancelled order");
+        assertThatThrownBy(() -> orderService.shipOrder(order.getId()))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(orderService.getOrder(order.getId()).getStatus()).isEqualTo(Order.OrderStatus.CANCELLED);
     }
 
     @Test
@@ -138,17 +114,27 @@ class BusinessInvariantTest {
     void stockReleasedOnPaymentFailure() {
         int initialStock = product.getStockQuantity();
 
-        CreateOrderRequest request = new CreateOrderRequest(
-                customer.getId(),
-                List.of(new CreateOrderRequest.OrderItemRequest(product.getId(), 2)),
-                Payment.PaymentMethod.CREDIT_CARD,
-                "bad-token"
-        );
-
-        assertThatThrownBy(() -> orderService.createOrder(request))
+        assertThatThrownBy(() -> orderService.createOrder(cardOrder(2, " ")))
                 .isInstanceOf(PaymentException.class);
 
         Product refreshed = productRepository.findById(product.getId()).orElseThrow();
         assertThat(refreshed.getStockQuantity()).isEqualTo(initialStock);
+    }
+
+    private CreateOrderRequest cardOrder(int quantity, String cardToken) {
+        return new CreateOrderRequest(
+                customer.getId(),
+                List.of(new CreateOrderRequest.OrderItemRequest(product.getId(), quantity)),
+                Payment.PaymentMethod.CREDIT_CARD,
+                cardToken
+        );
+    }
+
+    private Order savedOrder(Order.OrderStatus status) {
+        Order order = new Order();
+        order.setCustomer(customer);
+        order.setTotalAmount(100.0);
+        order.setStatus(status);
+        return orderRepository.save(order);
     }
 }

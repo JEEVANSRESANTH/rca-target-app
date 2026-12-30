@@ -105,6 +105,19 @@ public class OrderService {
     }
 
     @Transactional
+    public Order shipOrder(Long orderId) {
+        Order order = getOrder(orderId);
+
+        // Business invariant: only a paid, confirmed order can be shipped
+        if (order.getStatus() != Order.OrderStatus.CONFIRMED) {
+            throw new IllegalStateException("Cannot ship an order in status " + order.getStatus());
+        }
+
+        order.setStatus(Order.OrderStatus.SHIPPED);
+        return orderRepository.save(order);
+    }
+
+    @Transactional
     public Order cancelOrder(Long orderId) {
         Order order = getOrder(orderId);
 
