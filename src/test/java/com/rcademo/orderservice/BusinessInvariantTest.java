@@ -121,6 +121,66 @@ class BusinessInvariantTest {
         assertThat(refreshed.getStockQuantity()).isEqualTo(initialStock);
     }
 
+    @Test
+    @DisplayName("INVARIANT: Only a paid order can be shipped")
+    void unpaidOrderCannotBeShipped() {
+        for (Order.OrderStatus unpaid : List.of(Order.OrderStatus.PENDING,
+                Order.OrderStatus.PAYMENT_PROCESSING, Order.OrderStatus.PAYMENT_FAILED)) {
+            Order order = savedOrder(unpaid);
+            assertThatThrownBy(() -> orderService.shipOrder(order.getId()))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThat(orderService.getOrder(order.getId()).getStatus()).isEqualTo(unpaid);
+        }
+    }
+
+    @Test
+    @DisplayName("INVARIANT: A failed payment is never recorded as successful")
+    void failedPaymentStaysFailed() {
+        assertThatThrownBy(() -> orderService.createOrder(cardOrder(1, " ")))
+                .isInstanceOf(PaymentException.class);
+
+        Order order = orderRepository.findByCustomerId(customer.getId()).get(0);
+        Payment payment = paymentRepository.findByOrderId(order.getId()).orElseThrow();
+        assertThat(payment.getStatus()).isEqualTo(Payment.PaymentStatus.FAILED);
+        assertThat(payment.getTransactionId()).isNull();
+    }
+
+    @Test
+    @DisplayName("INVARIANT: An order belongs only to the customer who placed it")
+    void orderBelongsToItsCustomer() {
+        Customer other = new Customer();
+        other.setName("Other Customer");
+        other.setEmail("other-" + System.nanoTime() + "@example.com");
+        other.setCreditLimit(100.0);
+        other.setAvailableCredit(100.0);
+        other = customerRepository.save(other);
+
+        Order order = orderService.createOrder(netBankingOrder(1));
+
+        assertThat(order.getCustomer().getId()).isEqualTo(customer.getId());
+        assertThat(orderService.getCustomerOrders(customer.getId())).extracting(Order::getId).contains(order.getId());
+        assertThat(orderService.getCustomerOrders(other.getId())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("INVARIANT: The amount charged equals the price of the order")
+    void amountChargedMatchesOrder() {
+        Order order = orderService.createOrder(netBankingOrder(3));
+
+        Payment payment = paymentRepository.findByOrderId(order.getId()).orElseThrow();
+        assertThat(order.getTotalAmount()).isEqualTo(300.0);
+        assertThat(payment.getAmount()).isEqualTo(300.0);
+    }
+
+    private CreateOrderRequest netBankingOrder(int quantity) {
+        return new CreateOrderRequest(
+                customer.getId(),
+                List.of(new CreateOrderRequest.OrderItemRequest(product.getId(), quantity)),
+                Payment.PaymentMethod.NET_BANKING,
+                null
+        );
+    }
+
     private CreateOrderRequest cardOrder(int quantity, String cardToken) {
         return new CreateOrderRequest(
                 customer.getId(),
